@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>常矛獵人 - 全球排行版</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/blueimp-md5/2.19.0/js/md5.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: #87CEEB; font-family: 'Microsoft JhengHei', sans-serif; user-select: none; }
+        #ui { position: absolute; top: 20px; left: 20px; color: white; text-shadow: 2px 2px 4px #000; pointer-events: none; }
+        #overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.85); display: flex; flex-direction: column; justify-content: center; align-items: center; color: white; z-index: 1000; text-align: center; }
+        #shop { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: #1a1a1a; padding: 30px; border-radius: 15px; border: 3px solid #ffd700; color: white; display: none; z-index: 500; text-align: center; }
+        .hp-bar { width: 180px; height: 16px; background: #333; border: 2px solid #fff; border-radius: 8px; overflow: hidden; }
+        #hp-fill { width: 100%; height: 100%; background: #ff4444; transition: 0.2s; }
+        .score-tag { font-size: 32px; color: #ffd700; font-weight: bold; }
+        #leaderboard { margin-top: 20px; width: 250px; background: rgba(255,255,255,0.1); padding: 15px; border-radius: 10px; }
+        #leaderboard ol { text-align: left; padding-left: 35px; margin: 10px 0; font-size: 14px; }
+        button { background: #ffd700; border: none; padding: 12px 30px; font-weight: bold; border-radius: 8px; cursor: pointer; font-size: 18px; }
+        canvas { display: block; background: linear-gradient(#87CEEB 70%, #3d5e3a 30%); }
+    </style>
+</head>
+<body>
+
+<div id="overlay">
+    <h1 id="msg-title" style="color:#ffd700; font-size: 42px;">🏹 全球獵人排行榜</h1>
+    
+    <div id="game-info">
+        <p>長按 [空白鍵] 蓄力，冷卻 0.3s</p>
+        <button onclick="start()">開始狩獵</button>
+    </div>
+
+    <div id="result-ui" style="display:none;">
+        <p style="font-size: 24px;">本次得分: <span id="last-score" class="score-tag">0</span></p>
+        <div id="leaderboard">
+            <h3 style="margin:0; color:#ffd700;">🏆 全球前十名</h3>
+            <ol id="score-list">讀取中...</ol>
+        </div>
+        <button style="margin-top:20px;" onclick="location.reload()">重新挑戰</button>
+    </div>
+</div>
+
+<div id="ui">
+    <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+        <span>HP:</span><div class="hp-bar"><div id="hp-fill"></div></div>
+    </div>
+    <div class="score-tag">Score: <span id="score">0</span></div>
+    <p id="stats" style="font-size:14px; opacity:0.8;">威力 Lv.1 | 射程 Lv.1</p>
+</div>
+
+<div id="shop">
+    <h2 style="color:#ffd700;">⚒️ 部落工坊</h2>
+    <div style="display:flex; gap:20px;">
+        <div><p>威力 $<span id="pCost">100</span></p><button onclick="buy('p')">升級</button></div>
+        <div><p>射程 $<span id="sCost">150</span></p><button onclick="buy('s')">升級</button></div>
+    </div>
+    <p style="font-size:12px; color:#888; margin-top:20px;">按 C 返回遊戲</p>
+</div>
+
+<canvas id="g"></canvas>
+
+<script>
+// --- 設定區 ---
+const GAS_URL = "https://script.google.com/macros/s/AKfycbybqEc_exLPkyr9fv_urZDI7M10aGiU3URjuXi8lFCPOt5Phq2tRPY1vq3qPrhP-psZZA/exec"; 
+const SECRET_KEY = "Hunter_Safe_99"; // 與 GAS 後端必須一致
+
+const cvs = document.getElementById('g'), ctx = cvs.getContext('2d');
+let score = 0, gold = 0, pLv = 1, sLv = 1, diff = 1, state = 'wait';
+let currentItem = null, charge = 0, isCharging = false, fireCD = 0;
+const p = { x: 100, y: 0, bY: 0, vy: 0, g: 0.7, maxHp: 100, hp: 100, hurtCD: 0, w: 40, h: 60 };
+let spears = [], preys = [], shopOpen = false;
+
+function init() {
+    cvs.width = window.innerWidth; cvs.height = window.innerHeight;
+    p.bY = cvs.height - 120; p.y = p.bY;
+}
+
+function start() { document.getElementById('overlay').style.display='none'; state='play'; }
+
+async function gameOver() {
+    state = 'over';
+    document.getElementById('game-info').style.display = 'none';
+    document.getElementById('result-ui').style.display = 'block';
+    document.getElementById('last-score').innerText = score;
+    document.getElementById('overlay').style.display = 'flex';
+
+    let name = prompt("請輸入你的獵人名號：", "無名獵人") || "匿名";
+    
+    // 生成驗證雜湊值 (防改分)
+    const vHash = md5(name + score + SECRET_KEY);
+
+    try {
+        // 上傳分數
+        await fetch(GAS_URL, {
+            method: "POST",
+            mode: "no-cors",
+            body: JSON.stringify({ name: name, score: score, hash: vHash })
+        });
+        
+        // 獲取排行榜
+        let resp = await fetch(GAS_URL);
+        let topTen = await resp.json();
+        document.getElementById('score-list').innerHTML = topTen.map(t => 
+            `<li>${t.name} - <span style="color:#ffd700">${t.score}</span></li>`
+        ).join('');
+    } catch(e) {
+        document.getElementById('score-list').innerHTML = "暫時無法讀取排行";
+    }
+}
+
+class Prey {
+    constructor(isBig = false) {
+        this.isBig = isBig;
+        this.w = isBig ? 100 : 55; this.h = isBig ? 75 : 40;
+        this.x = cvs.width + 100; this.y = cvs.height - 60 - this.h;
+        this.maxHp = ((isBig ? 180 : 40) + score * 2) * (1 + diff * 0.1);
+        this.hp = this.maxHp;
+        this.v = (isBig ? 1.1 : 2.0) * (1 + diff * 0.03);
+    }
+    update() {
+        this.x -= this.v;
+        if(this.x < p.x + p.w && this.x + this.w > p.x && p.hurtCD <= 0) {
+            p.hp -= this.isBig ? 30 : 15; p.hurtCD = 60;
+            document.getElementById('hp-fill').style.width = Math.max(0, p.hp) + "%";
+            this.hp = -1;
+            if(p.hp <= 0) gameOver();
+        }
+    }
+    draw() {
+        ctx.save(); ctx.translate(this.x, this.y);
+        ctx.fillStyle = this.isBig ? '#4e342e' : '#795548'; ctx.fillRect(0, 0, this.w, this.h);
+        ctx.fillStyle = 'white'; ctx.fillRect(8, 8, 6, 6); ctx.fillStyle = 'black'; ctx.fillRect(8, 10, 3, 3);
+        ctx.fillStyle = 'white'; ctx.beginPath(); ctx.moveTo(0,this.h-10); ctx.lineTo(-10,this.h-20); ctx.lineTo(0,this.h-20); ctx.fill();
+        ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, -12, this.w, 6);
+        ctx.fillStyle = this.isBig ? '#ffd700' : '#f44336'; ctx.fillRect(0, -12, this.w * (Math.max(0, this.hp)/this.maxHp), 6);
+        ctx.restore();
+    }
+}
+
+class Spear {
+    constructor(x,y,vx,vy) { this.x=x; this.y=y; this.vx=vx; this.vy=vy; this.active=true; }
+    update() { this.x += this.vx; this.vy += 0.45; this.y += this.vy; }
+    draw() {
+        ctx.save(); ctx.translate(this.x, this.y); ctx.rotate(Math.atan2(this.vy, this.vx));
+        ctx.strokeStyle = '#3e2723'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(-20,0); ctx.lineTo(20,0); ctx.stroke();
+        ctx.restore();
+    }
+}
+
+window.onkeydown = e => {
+    if(state!=='play') return;
+    if(e.code==='Space' && !isCharging && fireCD <= 0) { isCharging = true; charge = 0; }
+    if(e.code==='KeyC') { shopOpen=!shopOpen; document.getElementById('shop').style.display=shopOpen?'block':'none'; }
+};
+
+window.onkeyup = e => {
+    if(e.code==='Space' && isCharging) {
+        let angle = -20 * Math.PI / 180; 
+        let power = (charge * 0.25 + 6) * (1+(sLv-1)*0.15);
+        spears.push(new Spear(p.x+35, p.y+20, Math.cos(angle)*power, Math.sin(angle)*power));
+        isCharging = false; charge = 0; fireCD = 18; 
+    }
+};
+
+function buy(t) {
+    if(t==='p' && gold >= pLv * 100) { gold -= pLv * 100; pLv++; }
+    if(t==='s' && gold >= sLv * 150) { gold -= sLv * 150; sLv++; }
+    document.getElementById('stats').innerText = `威力 Lv.${pLv} | 射程 Lv.${sLv}`;
+}
+
+function loop() {
+    ctx.clearRect(0,0,cvs.width,cvs.height);
+    ctx.fillStyle = '#2e7d32'; ctx.fillRect(0, cvs.height-60, cvs.width, 60);
+
+    if(state==='play') {
+        if(isCharging && charge < 100) charge += 2.2;
+        if(p.hurtCD > 0) p.hurtCD--;
+        if(fireCD > 0) fireCD--;
+
+        spears.forEach(s => {
+            s.update(); s.draw();
+            preys.forEach((pr, i) => {
+                if(s.x>pr.x && s.x<pr.x+pr.w && s.y>pr.y && s.y<pr.y+pr.h) {
+                    pr.hp -= (25 + pLv*12); s.active=false;
+                    if(pr.hp<=0) { gold += 50; score += pr.isBig ? 5 : 1; preys.splice(i,1); diff+=0.06; }
+                }
+            });
+        });
+        spears = spears.filter(s => s.active && s.y < cvs.height);
+        if(Math.random() < 0.007) preys.push(new Prey(Math.random() > 0.85));
+        preys.forEach(pr => { pr.update(); pr.draw(); });
+        preys = preys.filter(pr => pr.x > -150 && pr.hp > 0);
+        document.getElementById('score').innerText = score;
+    }
+
+    // 繪製角色
+    ctx.save(); if(p.hurtCD % 10 > 5) ctx.globalAlpha = 0.3; ctx.translate(p.x, p.y);
+    ctx.fillStyle = '#8d6e63'; ctx.fillRect(0, 0, 35, 55); 
+    ctx.fillStyle = '#ffccbc'; ctx.fillRect(5, -28, 28, 28);
+    ctx.fillStyle = 'black'; ctx.fillRect(22, -20, 3, 3);
+    ctx.fillStyle = '#8d6e63'; ctx.fillRect(25 + (isCharging?-12:0), 15, 25, 10);
+    if(isCharging) {
+        ctx.fillStyle = 'rgba(255,255,255,0.3)'; ctx.fillRect(-10, -50, 60, 8);
+        ctx.fillStyle = '#ffd700'; ctx.fillRect(-10, -50, 60 * (charge/100), 8);
+    }
+    ctx.restore();
+    requestAnimationFrame(loop);
+}
+init(); loop();
+window.onresize = init;
+</script>
+</body>
+</html>
